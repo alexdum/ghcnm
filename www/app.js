@@ -20,7 +20,7 @@ Shiny.addCustomMessageHandler('unfreezeUI', function (message) {
 Shiny.addCustomMessageHandler('updateParentURL', function (message) {
     // console.log("Updating parent URL with GHCNM state:", message);
 
-    // Send message to parent window (Quarto page)
+    // Notify parent window when embedded in an iframe
     if (window.parent !== window) {
         window.parent.postMessage({
             type: 'ghcnm-state-update',

@@ -2,8 +2,19 @@ name: Monthly Data Update
 
 on:
   schedule:
-    - cron: '0 0 15 * *' # Midnight UTC on the 15th of every month
+    - cron: '23 0 15 * *' # 00:23 UTC (off-the-hour) on the 15th of every month
   workflow_dispatch: # Allows you to manually trigger it from the Actions tab
+    inputs:
+      dry_run:
+        description: 'Compile R2 shards without uploading to Cloudflare R2'
+        required: false
+        default: false
+        type: boolean
+      force_full:
+        description: 'Force full R2 upload ignoring remote manifest hashes'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   update-and-deploy:
@@ -18,38 +29,58 @@ jobs:
           
       # Step 2: Set up Python
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
-          
+          python-version: '3.12'
+
       # Step 3: Install dependencies
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests beautifulsoup4 pandas pyarrow
-          
+          pip install requests beautifulsoup4 pandas pyarrow numpy "boto3>=1.35"
+
       # Step 4: Fetch and Process Data (This might take some time)
       - name: Fetch and Process Data
         run: |
           mkdir -p misc/data
           python misc/Python/ghcnm_read_prec.py
           python misc/Python/ghcnm_read_tavg.py
-          
-      # Step 5: Configure Git User
+
+      # Step 5: Compile & upload hash-bucketed GHCNm JSON shards and catalogs to Cloudflare R2
+      - name: Compile and upload GHCNm R2 shards
+        env:
+          WMO_R2_ENDPOINT: ${{ secrets.WMO_R2_ENDPOINT }}
+          WMO_R2_BUCKET: ${{ secrets.WMO_R2_BUCKET }}
+          WMO_R2_ACCESS_KEY_ID: ${{ secrets.WMO_R2_ACCESS_KEY_ID }}
+          WMO_R2_SECRET_ACCESS_KEY: ${{ secrets.WMO_R2_SECRET_ACCESS_KEY }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_FORCE_FULL: ${{ inputs.force_full }}
+        run: |
+          args=(--source-dir www/data/tabs --out-dir /tmp/ghcnm-r2 --r2-only --upload-r2)
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ "$INPUT_FORCE_FULL" = "true" ]; then
+            args+=(--force-full)
+          fi
+          python misc/Python/build_ghcnm_r2.py "${args[@]}"
+          rm -rf /tmp/ghcnm-r2
+
+      # Step 6: Configure Git User
       - name: Configure Git User
         run: |
           git config --global user.email "alexandru.dumitrescu@gmail.com"
           git config --global user.name "alexdum"
-          
-      # Step 6: Commit and Push to GitHub main branch
+
+      # Step 7: Commit and Push to GitHub main branch
       - name: Commit and Push to GitHub
         run: |
           git add www/data/tabs/
           # Only commit if there are actual changes
           git diff-index --quiet HEAD || git commit -m "Automated monthly data update"
           git push origin main
-          
-      # Step 7: Deploy Snapshot to Hugging Face Hub (Without History)
+
+      # Step 8: Deploy Snapshot to Hugging Face Hub (Without History)
       - name: Deploy Snapshot to Hugging Face Hub
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -57,5 +88,5 @@ jobs:
           git checkout --orphan deploy
           git add -A
           git commit -m "Deploy snapshot without history (Scheduled Update)"
-          git remote add hf https://alexdum:${HF_TOKEN}@huggingface.co/spaces/alexdum/ghcnm
+          git remote add hf https://alexdum:${HF_TOKEN}@huggingface.co/spaces/alexdum/ghcnm || git remote set-url hf https://alexdum:${HF_TOKEN}@huggingface.co/spaces/alexdum/ghcnm
           git push hf deploy:main --force
